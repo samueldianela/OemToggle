@@ -33,6 +33,14 @@
             android:text="@string/switch_label"
             android:textSize="16sp" />
 
+        <Switch
+            android:id="@+id/persistSwitch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/persist_label"
+            android:textSize="16sp" />
+
         <EditText
             android:id="@+id/customPath"
             android:layout_width="match_parent"

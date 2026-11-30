@@ -3,10 +3,11 @@
     <string name="app_name">OEM Toggle (Root)</string>
     <string name="checking">Checking…</string>
     <string name="switch_label">Expose OEM unlocking toggle</string>
+    <string name="persist_label">Persist across reboot (installs boot module)</string>
     <string name="check">Check status</string>
     <string name="clear">Clear log</string>
     <string name="log_label">Log</string>
     <string name="custom_path_hint">Custom resetprop path (optional)</string>
     <string name="save_path">Save path</string>
-    <string name="disclaimer">Requires root via Magisk, KernelSU, KernelSU Next, or APatch, plus resetprop. Only changes a RAM property, lost after reboot. This does not unlock the bootloader; on affected One UI 8.5 builds the toggle may be inactive.</string>
+    <string name="disclaimer">Requires root via Magisk, KernelSU, KernelSU Next, or APatch, plus resetprop. Enable boot persistence to re-apply the property after reboot. This does not unlock the bootloader; on affected One UI 8.5 builds the toggle may be inactive.</string>
 </resources>

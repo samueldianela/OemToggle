@@ -20,6 +20,7 @@ public class MainActivity extends Activity {
     private static final String PREFS = "state";
     private static final String PREF_ORIGINAL = "original_locked";
     private static final String PREF_CUSTOM_RP = "custom_resetprop";
+    private static final String MODULE_DIR = "/data/adb/modules/oemtoggle";
     private static final String MGR_DETECT =
             "MGR=unknown; "
                     + "if [ -d /data/adb/magisk ] || [ -x /data/adb/magisk/magisk ]; then MGR=Magisk; fi; "
@@ -29,10 +30,19 @@ public class MainActivity extends Activity {
                     + "if [ -n \"$KS\" ]; then V=$($KS --version 2>/dev/null); "
                     + "case \"$V\" in *Next*|*next*) MGR=KernelSU_Next;; *) MGR=KernelSU;; esac; fi; "
                     + "if [ -x /data/adb/apd ] || [ -d /data/adb/ap ]; then MGR=APatch; fi; ";
+    private static final String MODULE_PROP =
+            "id=oemtoggle\nname=OEM Toggle\nversion=1.0\nversionCode=1\ndescription=Reapply OEM unlocking property at boot\n";
+    private static final String MODULE_SCRIPT =
+            "#!/system/bin/sh\n"
+                    + "RP=$(command -v resetprop 2>/dev/null)\n"
+                    + "[ -n \"$RP\" ] || { for p in /data/adb/magisk/resetprop /data/adb/ksu/resetprop /data/adb/ap/resetprop; do [ -x \"$p\" ] && RP=\"$p\" && break; done; }\n"
+                    + "[ -x \"$RP\" ] || exit 0\n"
+                    + "\"$RP\" ro.boot.other.locked 0\n";
 
     private TextView statusText;
     private TextView logText;
     private Switch oemSwitch;
+    private Switch persistSwitch;
     private EditText customPath;
     private boolean busy;
     private String original = "1";
@@ -45,6 +55,7 @@ public class MainActivity extends Activity {
         statusText = findViewById(R.id.statusText);
         logText = findViewById(R.id.logText);
         oemSwitch = findViewById(R.id.oemSwitch);
+        persistSwitch = findViewById(R.id.persistSwitch);
         customPath = findViewById(R.id.customPath);
         logText.setMovementMethod(new ScrollingMovementMethod());
 
@@ -64,6 +75,16 @@ public class MainActivity extends Activity {
             showConfirm(checked);
         });
 
+        persistSwitch.setOnCheckedChangeListener((view, checked) -> {
+            if (busy) {
+                return;
+            }
+            busy = true;
+            view.setChecked(!checked);
+            busy = false;
+            showPersistConfirm(checked);
+        });
+
         findViewById(R.id.savePathButton).setOnClickListener(view -> {
             String path = customPath.getText().toString().trim();
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_CUSTOM_RP, path).apply();
@@ -79,6 +100,11 @@ public class MainActivity extends Activity {
     private void log(String message) {
         String time = new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date());
         logText.append("[" + time + "] " + message + "\n");
+    }
+
+    private void setControlsEnabled(boolean enabled) {
+        oemSwitch.setEnabled(enabled);
+        persistSwitch.setEnabled(enabled);
     }
 
     private String rpResolve() {
@@ -101,9 +127,10 @@ public class MainActivity extends Activity {
         String title = enable ? "Expose OEM unlocking?" : "Restore original value?";
         String message = enable
                 ? "Runs as root:\nresetprop " + PROP + " 0\nthen force-stops Settings.\n\n"
-                  + "RAM-only: lost after reboot. This does NOT unlock the bootloader; "
-                  + "on affected One UI 8.5 builds the toggle may be inactive (issue #800)."
-                : "Runs as root:\nresetprop " + PROP + " " + original + "\nthen force-stops Settings.";
+                  + "RAM-only: lost after reboot unless boot persistence is enabled. "
+                  + "This does NOT unlock the bootloader; on affected One UI 8.5 builds the toggle may be inactive (issue #800)."
+                : "Runs as root:\nresetprop " + PROP + " " + original
+                  + "\nthen force-stops Settings and disables boot persistence.";
 
         new AlertDialog.Builder(this)
                 .setTitle(title)
@@ -113,16 +140,33 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private void showPersistConfirm(boolean enable) {
+        String title = enable ? "Persist across reboot?" : "Disable boot persistence?";
+        String message = enable
+                ? "Creates " + MODULE_DIR + " with a boot script that re-applies " + PROP + "=0 on every start.\n\n"
+                  + "Works with Magisk, KernelSU, KernelSU Next and APatch. Still does not unlock the bootloader."
+                : "Disables the boot module and restores " + PROP + "=" + original + " now.";
+
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton("Apply", (dialog, which) -> setPersistence(enable))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     private void apply(boolean enable) {
         busy = true;
-        oemSwitch.setEnabled(false);
+        setControlsEnabled(false);
         String desired = enable ? "0" : original;
 
         new Thread(() -> {
             String script = rpResolve()
                     + "[ -n \"$RP\" ] || { echo resetprop unavailable; exit 1; }; "
                     + "\"$RP\" " + PROP + " " + desired
-                    + " && am force-stop com.android.settings && getprop " + PROP;
+                    + " && am force-stop com.android.settings"
+                    + (enable ? "" : " && mkdir -p " + MODULE_DIR + " && touch " + MODULE_DIR + "/disable")
+                    + " && getprop " + PROP;
             RootShell.Result result = RootShell.run(script, true);
             String actual = lastNonEmptyLine(result.out);
             boolean ok = result.ok() && desired.equals(actual);
@@ -140,7 +184,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 setCheckedSilently(ok && enable);
                 busy = false;
-                oemSwitch.setEnabled(true);
+                setControlsEnabled(true);
                 log(ok ? "Applied " + PROP + "=" + desired : "Failed: " + result.out.trim());
                 if (!ok) {
                     log("Attempted restore (exit=" + undoCode + ")");
@@ -150,17 +194,55 @@ public class MainActivity extends Activity {
         }, "apply").start();
     }
 
+    private void setPersistence(boolean enable) {
+        busy = true;
+        setControlsEnabled(false);
+
+        new Thread(() -> {
+            String script;
+            if (enable) {
+                script = "mkdir -p " + MODULE_DIR + "; "
+                        + "printf '%s\\n' " + shellQuote(MODULE_PROP) + " > " + MODULE_DIR + "/module.prop; "
+                        + "printf '%s\\n' " + shellQuote(MODULE_SCRIPT) + " > " + MODULE_DIR + "/post-fs-data.sh; "
+                        + "cp " + MODULE_DIR + "/post-fs-data.sh " + MODULE_DIR + "/service.sh; "
+                        + "chmod 755 " + MODULE_DIR + "/post-fs-data.sh " + MODULE_DIR + "/service.sh; "
+                        + "rm -f " + MODULE_DIR + "/disable; "
+                        + rpResolve()
+                        + "[ -n \"$RP\" ] || { echo resetprop unavailable; exit 1; }; "
+                        + "\"$RP\" " + PROP + " 0 && am force-stop com.android.settings && echo ok";
+            } else {
+                script = "mkdir -p " + MODULE_DIR + "; touch " + MODULE_DIR + "/disable; "
+                        + rpResolve()
+                        + "[ -n \"$RP\" ] || exit 1; "
+                        + "\"$RP\" " + PROP + " " + original + " && am force-stop com.android.settings && echo ok";
+            }
+            RootShell.Result result = RootShell.run(script, true);
+            boolean ok = result.ok();
+
+            runOnUiThread(() -> {
+                setCheckedSilently(false);
+                busy = false;
+                setControlsEnabled(true);
+                log(ok ? "Boot persistence " + (enable ? "enabled" : "disabled") : "Failed: " + result.out.trim());
+                refresh();
+            });
+        }, "persist").start();
+    }
+
     private void refresh() {
         busy = true;
-        oemSwitch.setEnabled(false);
+        setControlsEnabled(false);
 
         new Thread(() -> {
             RootShell.Result rootCheck = RootShell.run("id -u", true);
             boolean hasRoot = rootCheck.ok() && "0".equals(rootCheck.out.trim());
 
             String script = MGR_DETECT + rpResolve()
+                    + "if [ -f " + MODULE_DIR + "/disable ]; then MODULE=disabled; "
+                    + "elif [ -f " + MODULE_DIR + "/post-fs-data.sh ]; then MODULE=enabled; else MODULE=absent; fi; "
                     + "echo MGR:$MGR; "
                     + "echo RESETPROP:${RP:-missing}; "
+                    + "echo MODULE:$MODULE; "
                     + "echo MODEL:$(getprop ro.product.model); "
                     + "echo BUILD:$(getprop ro.build.display.id); "
                     + "echo RELEASE:$(getprop ro.build.version.release); "
@@ -185,15 +267,16 @@ public class MainActivity extends Activity {
                 statusText.setText("Root manager: " + value(values, "MGR", "unknown").replace('_', ' ') + "\n"
                         + "Root: " + (root ? "yes" : "NO - grant root in your root manager") + "\n"
                         + "resetprop: " + value(values, "RESETPROP", "missing") + "\n"
+                        + "Boot persistence: " + value(values, "MODULE", "absent") + "\n"
                         + "Model: " + value(values, "MODEL", "?") + "\n"
                         + "Build: " + value(values, "BUILD", "?") + "\n"
                         + "Android: " + value(values, "RELEASE", "?") + "\n"
                         + "Bootloader binary: " + value(values, "BL", "?") + "\n"
-                        + PROP + ": " + (current.isEmpty() ? "?" : current) + "\n"
-                        + "Persistence: session only (lost after reboot)");
+                        + PROP + ": " + (current.isEmpty() ? "?" : current));
                 setCheckedSilently("0".equals(current));
+                setPersistCheckedSilently("enabled".equals(value(values, "MODULE", "absent")));
                 busy = false;
-                oemSwitch.setEnabled(true);
+                setControlsEnabled(true);
                 log("Status refreshed (root=" + root + ")");
             });
         }, "status").start();
@@ -202,6 +285,12 @@ public class MainActivity extends Activity {
     private void setCheckedSilently(boolean checked) {
         busy = true;
         oemSwitch.setChecked(checked);
+        busy = false;
+    }
+
+    private void setPersistCheckedSilently(boolean checked) {
+        busy = true;
+        persistSwitch.setChecked(checked);
         busy = false;
     }
 
